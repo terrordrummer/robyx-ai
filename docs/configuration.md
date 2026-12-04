@@ -58,6 +58,7 @@ All env vars use the `ROBYX_` prefix. Legacy `KAELOPS_` prefixes are still accep
 | `SMOKE_TEST_TIMEOUT_SECONDS` | — | Post-update smoke-test timeout (default: `60`). Raise on slow machines / cold caches to avoid false-positive rollbacks. |
 | `VOICE_TIMEOUT_SECONDS` | — | Voice (Whisper) transcription HTTP timeout (default: `60`). |
 | `AI_IDLE_TIMEOUT` | — | Max seconds the AI subprocess may stay silent (no stream-json output) before Robyx considers it hung and kills it (default: `600` = 10 min). A responsive agent that keeps emitting lines stays alive indefinitely up to `AI_TIMEOUT`. Only applies to the streaming path (Claude Code, OpenCode). |
+| `ROBYX_FILES_RETENTION_DAYS` | — | Days a file may stay in an agent's file folder, `data/files/<agent>/`, before it is deleted (default: `7`, minimum `1`). Agents keep there the files they attach or upload; see the agent file folders note in `AGENTS.md`. |
 | `AI_TIMEOUT` | — | Hard wall-clock cap per AI invocation in seconds (default: `7200` = 2 h). Safety net for runaway processes and the sole timeout on the non-streaming path. On streaming backends, prefer tuning `AI_IDLE_TIMEOUT` — this is rarely hit when the agent is actually producing output. |
 
 ## Instance policy (local-only)

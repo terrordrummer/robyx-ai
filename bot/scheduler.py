@@ -64,6 +64,7 @@ from config import (
     TASKS_FILE,
     TIMED_QUEUE_FILE,
 )
+from agent_files import prompt_block as agent_files_prompt_block
 from memory import build_memory_context
 from maintenance import MaintenanceActiveError, get_maintenance_gate
 from model_preferences import resolve_model_preference
@@ -1697,6 +1698,9 @@ async def _spawn_agent_task(task: dict, backend: AIBackend, platform=None) -> in
         runtime.agent_type,
         runtime.work_dir,
     )
+    files_block = agent_files_prompt_block(runtime.agent_name)
+    if files_block:
+        memory_ctx = files_block + "\n\n" + memory_ctx
 
     silence_policy = (
         "OUTPUT POLICY (silence by default):\n"
@@ -2192,6 +2196,11 @@ async def _handle_continuous_entries(backend: AIBackend, platform=None) -> tuple
                 .replace("{{LOCK_FILE}}", str(lock_file))
                 .replace("{{LOG_FILE}}", str(LOG_FILE))
             )
+            files_block = agent_files_prompt_block(
+                state.get("parent_workspace") or state.get("parent_workspace_name") or name,
+            )
+            if files_block:
+                prompt = prompt + "\n\n" + files_block
 
             # Spawn the step agent
             step_backend = _resolve_entry_backend(entry, backend)

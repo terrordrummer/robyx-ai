@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.30.1
+
+### Added
+
+- Every agent has a private file folder, `data/files/<agent>/`, named in its
+  system prompt and in scheduled and continuous runs. Files a tool saves inside
+  the AI CLI's own folder (such as a Gmail attachment under `~/.claude/`)
+  cannot be attached or uploaded by reference from there; agents now copy
+  them into their folder first, so a downloaded attachment can go into an
+  email draft. Files older than `ROBYX_FILES_RETENTION_DAYS` (default 7) are
+  deleted.
+
 ## 0.30.0
 
 ### Added

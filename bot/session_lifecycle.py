@@ -60,6 +60,7 @@ log = logging.getLogger("robyx.session_lifecycle")
 GLOBAL_INVALIDATION_FILES: frozenset[str] = frozenset({
     "bot/config.py",       # ROBYX_/WORKSPACE_/FOCUSED_AGENT_SYSTEM_PROMPT live here
     "bot/ai_invoke.py",    # _load_agent_instructions lives here
+    "bot/agent_files.py",  # the file-folder section of every system prompt
     "templates/prompt_orchestrator.md",
     "templates/prompt_workspace_agent.md",
     "templates/prompt_focused_agent.md",

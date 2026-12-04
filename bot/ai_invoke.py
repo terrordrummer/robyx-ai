@@ -79,6 +79,7 @@ class AIIdleTimeout(Exception):
         super().__init__("AI idle timeout (%s, %ds)" % (kind, elapsed))
         self.kind = kind
         self.elapsed = elapsed
+from agent_files import prompt_block as agent_files_prompt_block
 from i18n import STRINGS
 from memory import build_memory_context, get_memory_instructions
 from maintenance import (
@@ -964,6 +965,14 @@ async def _invoke_ai_locked(
         )
     )
     system_prompt = operator_prompt(system_prompt, unattended=unattended)
+
+    # Tell the agent where the files it attaches or uploads go. Participant
+    # turns are read-only and get no file folder. Placed before the memory
+    # context so the size guard below, which clips from the end, keeps it.
+    if system_prompt and not security_context.is_participant:
+        files_block = agent_files_prompt_block(agent.name)
+        if files_block:
+            system_prompt = system_prompt + "\n\n" + files_block
 
     # Inject memory context and management instructions. Participant turns are
     # read-only, so do not tell them to mutate persistent memory.

@@ -49,6 +49,11 @@
 - `install/install-mac.sh` and `install/install-linux.sh` recreate `.venv` with `--clear`, reinstall deps, and run `setup.py` if `.env` is missing.
 - Prefer `install/uninstall-mac.sh` or `install/uninstall-linux.sh` to stop/remove the service. Do not just kill the bot process: launchd/systemd will respawn it.
 
+## Agent File Folders
+- `bot/agent_files.py` gives every agent `data/files/<agent>/` (mode 0700) and adds a "Files to attach or upload" section to its system prompt, its scheduled runs and its continuous steps (not to read-only participant turns).
+- Why: AI CLIs save tool downloads (Gmail attachments, fetched documents) in their own private folder (`~/.claude/` for Claude Code) and refuse to attach or upload a file from there by reference; a copy in the agent's folder works.
+- Files older than `ROBYX_FILES_RETENTION_DAYS` (default 7) are purged, at most once an hour, when a prompt is built. Agent folders stay; links are never followed.
+
 ## Memory Behavior
 - Workspace memory is a single SQLite file at `<work_dir>/.robyx/memory.db` (not a directory). See `bot/memory_store.py::db_path_for_agent` for the exact mapping.
 - Orchestrator and specialists are centralized instead: `data/memory/robyx.db` and `data/memory/<specialist>.db`.

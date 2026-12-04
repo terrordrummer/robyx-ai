@@ -70,6 +70,12 @@ class TestAgentsToInvalidate:
         )
         assert result is None
 
+    def test_global_trigger_agent_files_py(self):
+        result = agents_to_invalidate(
+            ["bot/agent_files.py"], known_agent_names={"robyx", "assistant"},
+        )
+        assert result is None
+
     def test_global_trigger_collaborative_prompt(self):
         result = agents_to_invalidate(
             ["templates/prompt_collaborative_agent.md"],
