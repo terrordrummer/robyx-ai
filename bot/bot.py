@@ -94,7 +94,18 @@ from persistence_recovery import PersistenceUnavailableError
 from runtime_supervisor import get_runtime_supervisor
 from scheduler import migrate_to_unified_queue, run_scheduler_cycle
 from topics import heal_detached_workspaces
-from updater import apply_update, check_for_updates, get_pending_update, restart_service
+from updater import (
+    apply_update,
+    check_for_updates,
+    get_pending_update,
+    parked_local_changes_notice,
+    restart_service,
+)
+from ai_cli_update import (
+    format_result as format_cli_update,
+    maybe_update_cli,
+    should_notify as should_notify_cli_update,
+)
 from voice import is_available as voice_available
 
 log = logging.getLogger("robyx")
@@ -243,6 +254,18 @@ async def scheduler_job(context):
         log.error("Scheduler cycle failed: %s", e, exc_info=True)
 
 
+async def _ai_cli_maintenance(backend, send) -> None:
+    """Daily AI CLI self-update (see ai_cli_update); never raises."""
+    if backend is None:
+        return
+    try:
+        result = await maybe_update_cli(backend)
+        if should_notify_cli_update(result):
+            await send(format_cli_update(result))
+    except Exception as e:
+        log.error("AI CLI update failed: %s", e, exc_info=True)
+
+
 async def update_check_job(context):
     """Job: check for new releases. Auto-apply safe updates, notify for breaking/incompatible."""
     from i18n import STRINGS
@@ -250,6 +273,18 @@ async def update_check_job(context):
     plat = context.job.data["platform"]
     manager = context.job.data.get("manager")
     control_room_id = plat.control_room_id
+
+    async def send_hq(text):
+        # CLI diagnostics and file paths can break Markdown; fall back to
+        # plain text rather than lose the message.
+        try:
+            await plat.send_message(
+                chat_id=CHAT_ID, text=text, thread_id=control_room_id, parse_mode="markdown",
+            )
+        except Exception:
+            await plat.send_message(chat_id=CHAT_ID, text=text, thread_id=control_room_id)
+
+    await _ai_cli_maintenance(context.job.data.get("backend"), send_hq)
     log.info("Update check: running")
     try:
         info = await check_for_updates()
@@ -290,6 +325,9 @@ async def update_check_job(context):
         success, result = await apply_update(version, manager=manager)
 
         if success:
+            parked = parked_local_changes_notice(result)
+            if parked:
+                await send_hq(parked)
             await plat.send_message(
                 chat_id=CHAT_ID,
                 text=STRINGS["update_success"] % result,
@@ -564,7 +602,7 @@ def _run_telegram(plat, h, backend, manager):
         update_check_job,
         interval=UPDATE_CHECK_INTERVAL,
         first=30,  # First check 30 seconds after startup
-        data={"platform": plat, "manager": manager},
+        data={"platform": plat, "manager": manager, "backend": backend},
     )
 
     # Run data recovery/migrations in PTB's ``post_init`` hook, before the
@@ -812,7 +850,7 @@ def _run_slack(plat, h, backend, manager):
                 key="slack_scheduler",
             )
             supervisor.spawn(
-                _background_update_loop(plat, control_room, manager),
+                _background_update_loop(plat, control_room, manager, backend=backend),
                 name="slack_updates",
                 key="slack_updates",
             )
@@ -893,7 +931,7 @@ def _run_discord(plat, h, backend, manager):
         )
         _start_background(
             "updates",
-            lambda: _background_update_loop(plat, control_room, manager),
+            lambda: _background_update_loop(plat, control_room, manager, backend=backend),
         )
 
     # Spec 007: Discord collaborative-workspace lifecycle is now wired.
@@ -1014,12 +1052,20 @@ async def _background_scheduler_loop(
 
 async def _background_update_loop(
     plat, control_room_id, manager, *, interval: int = UPDATE_CHECK_INTERVAL,
+    backend=None,
 ) -> None:
     """Periodically check for updates and auto-apply safe ones."""
     from i18n import STRINGS
 
+    async def send_hq(text):
+        try:
+            await plat.send_message(chat_id=control_room_id, text=text, parse_mode="markdown")
+        except Exception:
+            await plat.send_message(chat_id=control_room_id, text=text)
+
     await asyncio.sleep(30)  # First check after 30 seconds
     while True:
+        await _ai_cli_maintenance(backend, send_hq)
         log.info("Update check: running")
         try:
             info = await check_for_updates()
@@ -1047,6 +1093,9 @@ async def _background_update_loop(
                     )
                     success, result = await apply_update(version, manager=manager)
                     if success:
+                        parked = parked_local_changes_notice(result)
+                        if parked:
+                            await send_hq(parked)
                         await plat.send_message(
                             chat_id=control_room_id,
                             text=STRINGS["update_success"] % result,

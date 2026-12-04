@@ -17,6 +17,7 @@ from execution_policy import (
     SYSTEM_INVOCATION,
     UnsupportedExecutionProfile,
 )
+from operator_instructions import scheduled_denied_tools
 
 log = logging.getLogger("robyx.backend")
 
@@ -127,6 +128,20 @@ class AIBackend(ABC):
 
     def spawn_stdin_payload(self, prompt: str) -> bytes | None:
         """Return stdin bytes for spawned scheduled runs, if used."""
+        return None
+
+    # ── CLI self-update (see bot/ai_cli_update.py) ──
+
+    def cli_version_command(self) -> list[str]:
+        """Command whose output contains the installed CLI version."""
+        return [self.cli_path, "--version"]
+
+    def cli_update_command(self) -> list[str] | None:
+        """Command that installs the newest CLI release, or None if unsupported."""
+        return None
+
+    def cli_install_command(self, version: str) -> list[str] | None:
+        """Command that installs one exact CLI version (used for rollback)."""
         return None
 
     @property
@@ -250,7 +265,18 @@ class ClaudeBackend(AIBackend):
         # Spawned tasks run without a terminal — force permission bypass
         # so they never block waiting for interactive approval.
         cmd.extend(["--permission-mode", "bypassPermissions"])
+        denied = scheduled_denied_tools()
+        if denied:
+            cmd.extend(["--disallowedTools", *denied])
         return cmd
+
+    def cli_update_command(self):
+        # ``claude update`` also handles package-manager installs.
+        return [self.cli_path, "update"]
+
+    def cli_install_command(self, version):
+        # Native installs keep previous builds, so this is a fast rollback.
+        return [self.cli_path, "install", version]
 
     @staticmethod
     def _stdin_payload(text: str) -> bytes:

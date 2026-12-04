@@ -146,7 +146,7 @@ async def test_ready_reconnect_does_not_duplicate_boot_or_loops(monkeypatch):
         calls["scheduler"] += 1
         await stop.wait()
 
-    async def update_loop(*args):
+    async def update_loop(*args, **kwargs):
         calls["updates"] += 1
         await stop.wait()
 
@@ -177,7 +177,7 @@ async def test_client_close_drains_discord_background_tasks(monkeypatch):
         return None
 
     def long_loop(name):
-        async def _loop(*args):
+        async def _loop(*args, **kwargs):
             try:
                 await asyncio.Event().wait()
             finally:

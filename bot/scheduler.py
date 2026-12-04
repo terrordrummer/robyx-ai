@@ -44,6 +44,7 @@ import uuid as _uuid
 from enum import Enum
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any
 
 try:  # POSIX only; on Windows we fall back to thread-lock-only.
@@ -52,6 +53,7 @@ except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
 from ai_backend import AIBackend, get_or_create_backend
+from operator_instructions import operator_prompt
 from config import (
     CLAIM_TIMEOUT_SECONDS,
     DATA_DIR,
@@ -101,6 +103,24 @@ class QueueUnavailableError(PersistenceUnavailableError):
     """The queue is corrupt and no verified recovery copy is available."""
 
 
+def _daily_zone(entry: dict) -> ZoneInfo | None:
+    """Optional local-time cadence for a daily periodic task.
+
+    A daily task normally advances by exactly 24 hours, so its wall-clock
+    time shifts by one hour at each daylight-saving change. With
+    ``daily_timezone`` (an IANA name such as ``Europe/Zurich``) the next run
+    is computed in that zone and keeps the same local time all year.
+    """
+    if "daily_timezone" not in entry:
+        return None
+    if entry.get("type") != "periodic" or entry.get("interval_seconds") != 86400:
+        raise ValueError("daily_timezone requires a daily periodic task")
+    try:
+        return ZoneInfo(entry["daily_timezone"])
+    except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValueError("Invalid daily_timezone") from exc
+
+
 def valid_queue_payload(value: Any) -> bool:
     """Validate the complete semantic shape of live and snapshot queues.
 
@@ -133,6 +153,7 @@ def valid_queue_payload(value: Any) -> bool:
         if not _text(entry.get("status")):
             return False
         try:
+            _daily_zone(entry)
             if scope_from_record(entry) is not None:
                 pass
         except (TypeError, ValueError):
@@ -311,6 +332,7 @@ def add_task(
     Required: ``name``, ``agent_file``, ``type``, ``scheduled_at`` (one-shot).
     """
     queued = dict(task)
+    _daily_zone(queued)
     if scope is None:
         if not allow_legacy_unscoped:
             raise ValueError("workspace scope is required for new scheduler tasks")
@@ -1152,6 +1174,14 @@ def _reconcile_task_results(results: list[dict]) -> None:
                         run_at = _parse_timestamp(run_at_str)
                     except ValueError:
                         run_at = datetime.now(timezone.utc)
+                    try:
+                        zone = _daily_zone(entry)
+                    except ValueError:
+                        zone = None
+                    if zone is not None:
+                        # Wall-clock arithmetic in the zone keeps the local
+                        # time across daylight-saving changes.
+                        run_at = run_at.astimezone(zone)
                     entry["next_run"] = _next_run_after(run_at, interval).isoformat()
                     entry.pop("scheduled_at", None)
                     entry["status"] = "pending"
@@ -1712,6 +1742,7 @@ async def _spawn_agent_task(task: dict, backend: AIBackend, platform=None) -> in
         ) % (task_name, agent_instructions, memory_ctx,
              silence_policy, LOG_FILE, task_name, lock_file)
 
+    full_prompt = operator_prompt(full_prompt, unattended=True)
     invocation = backend.build_spawn_invocation(
         prompt=full_prompt,
         model=model,
@@ -2169,6 +2200,7 @@ async def _handle_continuous_entries(backend: AIBackend, platform=None) -> tuple
             )
             work_dir = state.get("work_dir", "")
 
+            prompt = operator_prompt(prompt, unattended=True)
             invocation = step_backend.build_spawn_invocation(
                 prompt=prompt,
                 model=model,

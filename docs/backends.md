@@ -14,6 +14,15 @@ Adding a new backend is one class in [`ai_backend.py`](../bot/ai_backend.py) —
 
 When using Claude Code, responses are **streamed in real-time**. Agents can emit `[STATUS ...]` markers that appear instantly in chat, so you see progress instead of just "typing...".
 
+## Keeping the CLI current
+
+Many agent capabilities (connector tools, mail attachments, new CLI options)
+come with the AI CLI rather than with Robyx. Robyx updates the CLI itself once
+a day and on `/checkupdate`, keeps a new version only if it passes the
+capability probe, and reinstalls the previous one otherwise. Today this covers
+Claude Code; Codex and OpenCode must be updated with their own installers. See
+[AI CLI updates](updates.md#ai-cli-updates).
+
 ## Autonomous-by-default permissions
 
 Robyx ships every backend with the most permissive, non-interactive execution policy, since agents run headless and cannot answer approval prompts:

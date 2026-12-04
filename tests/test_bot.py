@@ -144,6 +144,50 @@ class TestUpdateCheckJob:
         mock_restart.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_parked_local_changes_are_reported(self, mock_platform):
+        context = _make_job_context(mock_platform)
+        info = {
+            "current": "0.1.0",
+            "version": "0.2.0",
+            "status": "available",
+            "release_notes": {"body": "New features.", "min_compatible": "0.0.0"},
+        }
+        with patch.object(bot, "check_for_updates", return_value=info), \
+             patch.object(bot, "apply_update", new_callable=AsyncMock, return_value=(True, "0.2.0")), \
+             patch.object(bot, "parked_local_changes_notice", return_value="PARKED-NOTICE"), \
+             patch.object(bot, "restart_service"), \
+             patch.object(bot, "CHAT_ID", -100999):
+            await update_check_job(context)
+
+        texts = [call.kwargs["text"] for call in mock_platform.send_message.await_args_list]
+        assert "PARKED-NOTICE" in texts
+        assert len(texts) == 3
+
+    @pytest.mark.asyncio
+    async def test_ai_cli_update_is_reported_from_update_job(self, mock_platform):
+        from ai_cli_update import CliUpdateResult
+
+        context = _make_job_context(mock_platform, backend=MagicMock())
+        result = CliUpdateResult("updated", "Claude Code", "1.0.0", "1.1.0")
+        with patch.object(bot, "maybe_update_cli", new_callable=AsyncMock, return_value=result), \
+             patch.object(bot, "check_for_updates", return_value=None), \
+             patch.object(bot, "CHAT_ID", -100999):
+            await update_check_job(context)
+
+        mock_platform.send_message.assert_awaited_once()
+        assert "1.0.0 → 1.1.0" in mock_platform.send_message.await_args.kwargs["text"]
+
+    @pytest.mark.asyncio
+    async def test_ai_cli_update_errors_never_stop_the_update_check(self, mock_platform):
+        context = _make_job_context(mock_platform, backend=MagicMock())
+        with patch.object(bot, "maybe_update_cli", new_callable=AsyncMock, side_effect=RuntimeError("boom")), \
+             patch.object(bot, "check_for_updates", return_value=None) as check, \
+             patch.object(bot, "CHAT_ID", -100999):
+            await update_check_job(context)
+
+        check.assert_called_once()
+
+    @pytest.mark.asyncio
     async def test_available_update_auto_apply_fails(self, mock_platform):
         context = _make_job_context(mock_platform)
 

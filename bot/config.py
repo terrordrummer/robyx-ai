@@ -147,6 +147,12 @@ UPDATE_CHECK_INTERVAL = typed_env(
     os.environ.get("UPDATE_CHECK_INTERVAL", "3600"),
     as_type=int,
 )  # 1 hour
+# Keep the AI CLI current from inside Robyx (daily, verified, rolled back on
+# failure), so a stale CLI never needs an operator at the machine.
+AI_CLI_AUTO_UPDATE = typed_env(
+    "AI_CLI_AUTO_UPDATE", os.environ.get("AI_CLI_AUTO_UPDATE", "true"),
+) == "true"
+AI_CLI_UPDATE_INTERVAL_SECONDS = 86_400
 
 
 # ── Model preferences ─────────────────────────────────────────────────────

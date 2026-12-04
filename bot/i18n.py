@@ -148,6 +148,20 @@ STRINGS = {
         "Applying automatically..."
     ),
     "update_auto_failed": "Auto-update to v%s failed: %s\nUse `/doupdate` to retry manually.",
+    "update_local_changes_parked": (
+        "Installed *v%s*. Local code changes on this machine did not fit the "
+        "release, so they were set aside instead of blocking the update: %s\n"
+        "Saved copy: `%s` (also kept in `git stash list`)."
+    ),
+
+    # AI CLI self-update
+    "ai_cli_updated": "%s updated: %s → %s.",
+    "ai_cli_current": "%s is up to date (%s).",
+    "ai_cli_rolled_back": "%s %s failed verification (%s), so %s was restored.",
+    "ai_cli_update_failed": "%s could not be updated: %s",
+    "ai_cli_unsupported": (
+        "%s cannot be updated from Robyx; update it with its own installer."
+    ),
 
     # Collaborative workspaces
     "collab_promote_usage": "Usage: /promote <user_id>",

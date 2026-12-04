@@ -102,6 +102,17 @@ def _patch_env(tmp_path, monkeypatch):
     monkeypatch.setattr(topics_mod, "SPECIALISTS_DIR", data_dir / "specialists")
     monkeypatch.setattr(topics_mod, "DATA_DIR", data_dir)
 
+    # The AI CLI self-update must never touch a real CLI or the repo's data/
+    # from a test: /checkupdate forces it. Tests that exercise it patch
+    # ``ai_cli_update._run`` themselves.
+    import ai_cli_update as cli_update_mod
+
+    async def _no_real_cli(cmd, timeout):
+        return None, "AI CLI commands are disabled in tests"
+
+    monkeypatch.setattr(cli_update_mod, "STATE_FILE", data_dir / "ai-cli-update.json")
+    monkeypatch.setattr(cli_update_mod, "_run", _no_real_cli)
+
     data_dir.mkdir(exist_ok=True)
     (data_dir / "agents").mkdir(exist_ok=True)
     (data_dir / "specialists").mkdir(exist_ok=True)

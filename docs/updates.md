@@ -24,11 +24,48 @@ Robyx checks for new versions every hour:
 8. git reset --hard <verified-target-commit>
 9. run release migration steps
 10. select the current-minor runtime lock and install it with `--require-hashes`
-11. smoke-test bot.py, then restore and syntax-check the stash
+11. smoke-test bot.py, then re-apply the stash; set local changes aside if they do not apply cleanly
 12. re-verify HEAD and VERSION; invalidate affected AI sessions and record commit
 13. apply deferred gateway lifecycle events to the final tree; remove the marker
 14. release maintenance and restart_service()
 ```
+
+### Local code changes never block an update
+
+Robyx is meant to run release code, with customisation in `.env` and `data/`.
+When a machine nevertheless carries local edits, the updater stashes them,
+installs and smoke-tests the release, then re-applies them. If they do not
+apply cleanly (merge conflict), break the Python syntax of the tree, or change
+the release identity (`VERSION`), the verified release wins:
+
+- the edits stay in `git stash list`, and a patch is written to
+  `data/backups/local-changes/<time>-v<old>-to-v<new>.patch`;
+- untracked files the stash restored are removed, so the tree is exactly the
+  release;
+- the owner gets a message naming the files that were set aside.
+
+Before 0.30.0 these cases rolled the whole update back, and the installation
+stayed on its old version until the conflict was fixed at the machine. Edits
+that apply cleanly are still kept, as before. If a later step of the same
+update fails and rolls back, the set-aside edits are re-applied on the code
+they came from.
+
+### AI CLI updates
+
+Agent capabilities ship with the AI CLI, so Robyx keeps it current too. With
+`AI_CLI_AUTO_UPDATE=true` (default) the hourly update check runs the CLI's own
+update command at most once a day; `/checkupdate` runs it immediately in any
+case. A new version is kept only if it reports its version and passes the
+backend's capability probe (the required flags check used for participant
+turns); otherwise the previous version is reinstalled and the owner is told.
+Robyx reports updates, rollbacks and the first of a series of failures, and
+stays quiet when the CLI is already current. The last outcome is recorded in
+`data/ai-cli-update.json`.
+
+| Backend | Update | Rollback |
+|---------|--------|----------|
+| Claude Code | `claude update` | `claude install <previous version>` |
+| Codex, OpenCode | not supported: update with their own installer | — |
 
 The smoke-test subprocess runs while `active-update.json` is intentionally
 present. Bootstrap admits that child only when the marker is in `smoke-test`

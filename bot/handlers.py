@@ -11,6 +11,7 @@ from pathlib import Path
 
 from agents import AgentManager, format_age
 from ai_backend import AIBackend
+from operator_instructions import uses_agenda_replies
 from ai_invoke import (
     COLLAB_ANNOUNCE_PATTERN,
     COLLAB_BOOTSTRAP_PROMPT,
@@ -186,8 +187,10 @@ from updater import (
     get_current_version,
     get_pending_update,
     apply_update,
+    parked_local_changes_notice,
     restart_service,
 )
+from ai_cli_update import format_result as format_cli_update, maybe_update_cli
 from collaborative import CollabStore, CollabWorkspace
 from execution_policy import EXECUTIVE_INVOCATION, SYSTEM_INVOCATION
 from messaging.base import ChatRef, PlatformMessage
@@ -757,14 +760,26 @@ def make_handlers(manager: AgentManager, backend: AIBackend, collab_store: Colla
         sent_ref = await platform.reply(
             msg_ref, "Checking for updates (v%s)..." % get_current_version()
         )
+        # The AI CLI is checked on demand as well, so a stale CLI can always
+        # be fixed from chat. Its outcome is appended to the Robyx answer.
+        try:
+            cli_result = await maybe_update_cli(backend, force=True)
+            cli_line = "\n\n" + format_cli_update(cli_result) if cli_result else ""
+        except Exception as e:
+            log.error("AI CLI update from /checkupdate failed: %s", e, exc_info=True)
+            cli_line = "\n\n" + STRINGS["ai_cli_update_failed"] % (backend.name, e)
         try:
             info = await check_for_updates()
         except Exception as e:
-            await platform.edit_message(sent_ref, STRINGS["update_fetch_error"] % str(e))
+            await platform.edit_message(
+                sent_ref, STRINGS["update_fetch_error"] % str(e) + cli_line,
+            )
             return
 
         if not info:
-            await platform.edit_message(sent_ref, STRINGS["update_none"] % get_current_version())
+            await platform.edit_message(
+                sent_ref, STRINGS["update_none"] % get_current_version() + cli_line,
+            )
             return
 
         notes = info["release_notes"]
@@ -783,7 +798,10 @@ def make_handlers(manager: AgentManager, backend: AIBackend, collab_store: Colla
             text = STRINGS["update_available"] % (
                 info["current"], info["version"], body,
             )
-        await platform.edit_message(sent_ref, text, parse_mode="markdown")
+        try:
+            await platform.edit_message(sent_ref, text + cli_line, parse_mode="markdown")
+        except Exception:
+            await platform.edit_message(sent_ref, text + cli_line)
 
     @owner_only
     async def cmd_doupdate(platform, msg, msg_ref):
@@ -864,11 +882,14 @@ def make_handlers(manager: AgentManager, backend: AIBackend, collab_store: Colla
         )
 
         if success:
-            await platform.edit_message(
-                sent_ref,
-                STRINGS["update_success"] % result,
-                parse_mode="markdown",
+            parked = parked_local_changes_notice(result)
+            success_text = STRINGS["update_success"] % result + (
+                "\n\n" + parked if parked else ""
             )
+            try:
+                await platform.edit_message(sent_ref, success_text, parse_mode="markdown")
+            except Exception:
+                await platform.edit_message(sent_ref, success_text)
             restart_service()
         else:
             await platform.edit_message(
@@ -2243,18 +2264,25 @@ def make_handlers(manager: AgentManager, backend: AIBackend, collab_store: Colla
         # margin so the prefixed payload still fits the platform cap.
         max_len = max(getattr(platform, "max_message_length", 4000) - 64, 256)
         chunks = list(split_message(response, max_len=max_len))
+        # Agenda-style agents answer in their own topic without a name tag:
+        # the topic already says who is talking.
+        untagged = (
+            uses_agenda_replies(agent.name)
+            and thread_id is not None
+            and str(thread_id) == str(agent.thread_id)
+        )
         for i, chunk in enumerate(chunks):
             try:
                 await platform.send_message(
                     chat_id=chat_id,
-                    text="%s\n\n%s" % (tag, chunk),
+                    text=chunk if untagged else "%s\n\n%s" % (tag, chunk),
                     thread_id=thread_id,
                     parse_mode="markdown",
                 )
             except Exception:
                 await platform.send_message(
                     chat_id=chat_id,
-                    text="[%s]\n\n%s" % (agent.name, chunk),
+                    text=chunk if untagged else "[%s]\n\n%s" % (agent.name, chunk),
                     thread_id=thread_id,
                 )
             # Each outgoing message clears Telegram's typing indicator

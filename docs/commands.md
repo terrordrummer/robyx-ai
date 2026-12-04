@@ -19,7 +19,7 @@ Telegram and Discord support the slash commands below. On Slack, use natural lan
 | `/complete <task>` | Mark a continuous task complete from its parent workspace topic |
 | `/delete <task>` | Delete and archive a continuous task from its parent workspace topic |
 | `/ping` | Check if the bot is alive |
-| `/checkupdate` | Check for new Robyx versions |
+| `/checkupdate` | Check for new Robyx versions and update the AI CLI now (verified, rolled back on failure) |
 | `/doupdate` | Apply a pending update |
 
 Commands are just shortcuts. Most interaction is **natural language** — talk to Robyx like a colleague.

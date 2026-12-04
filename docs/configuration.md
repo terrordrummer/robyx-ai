@@ -52,12 +52,30 @@ All env vars use the `ROBYX_` prefix. Legacy `KAELOPS_` prefixes are still accep
 | `OPENAI_API_KEY` | — | For voice message transcription (Whisper) |
 | `SCHEDULER_INTERVAL` | — | Scheduler check interval in seconds (default: `60`; accepted range: `1`–`86400`) |
 | `UPDATE_CHECK_INTERVAL` | — | Auto-update check interval in seconds (default: `3600`; accepted range: `1`–`2592000`) |
+| `AI_CLI_AUTO_UPDATE` | — | Keep the AI CLI current from inside Robyx: daily, verified, rolled back on failure (default: `true`). `/checkupdate` always checks. See [Auto-Updates](updates.md#ai-cli-updates). |
 | `REMINDER_MAX_AGE_SECONDS` | — | Reminders whose `fire_at` is older than this limit are marked `failed` with `failure_reason="expired"` instead of retrying forever (default: `604800` = 7 d; accepted range: `1`–`31536000`). |
 | `CLAIM_TIMEOUT_SECONDS` | — | Stale-claim reset timeout for reminders and scheduled tasks (default: `600` = 10 min). A slower delivery watcher now has more room before the scheduler decides the claim is stuck. |
 | `SMOKE_TEST_TIMEOUT_SECONDS` | — | Post-update smoke-test timeout (default: `60`). Raise on slow machines / cold caches to avoid false-positive rollbacks. |
 | `VOICE_TIMEOUT_SECONDS` | — | Voice (Whisper) transcription HTTP timeout (default: `60`). |
 | `AI_IDLE_TIMEOUT` | — | Max seconds the AI subprocess may stay silent (no stream-json output) before Robyx considers it hung and kills it (default: `600` = 10 min). A responsive agent that keeps emitting lines stays alive indefinitely up to `AI_TIMEOUT`. Only applies to the streaming path (Claude Code, OpenCode). |
 | `AI_TIMEOUT` | — | Hard wall-clock cap per AI invocation in seconds (default: `7200` = 2 h). Safety net for runaway processes and the sole timeout on the non-streaming path. On streaming backends, prefer tuning `AI_IDLE_TIMEOUT` — this is rarely hit when the agent is actually producing output. |
+
+## Instance policy (local-only)
+
+These settings describe how one installation's agents must behave. They are
+read when an agent runs, are never chat-editable, and replace local code
+changes that would otherwise get in the way of updates.
+
+| Variable | Description |
+|----------|-------------|
+| `ROBYX_OPERATOR_INSTRUCTIONS` | Path of a Markdown file prepended to every agent prompt (interactive, scheduled and continuous). Use it for owner-wide rules such as an e-mail policy. |
+| `ROBYX_UNATTENDED_INSTRUCTIONS` | Path of a Markdown file also prepended when the owner is not driving the turn: scheduled and continuous runs, and turns started by anyone else. |
+| `ROBYX_CLAUDE_SCHEDULED_DENIED_TOOLS` | Space- or comma-separated Claude tool names that scheduled Claude runs may not use (`--disallowedTools`), for example mail-sending tools. |
+| `ROBYX_AGENDA_REPLY_AGENTS` | Space- or comma-separated agent names that answer with structured agenda replies (Claude only): one line per commitment, a single sentence for an empty day, no agent tag in the agent's own topic. The rendered text is Italian. |
+
+An instruction file that is configured but cannot be read is logged and
+skipped; the agent still answers. Set these variables in `.env` or in the
+service definition (for example a systemd drop-in), then restart Robyx.
 
 Existing installations need no `.env` migration for collaborative security:
 an absent or invalid `COLLAB_PARTICIPANT_POLICY` resolves fail-closed to
@@ -106,7 +124,7 @@ only for workspaces whose readable contents may be disclosed to participants.
 You can update settings in chat with explicit assignments like
 `OPENAI_API_KEY=sk-...` or `AI_BACKEND=codex`. The chat-editable allow-list is:
 `OPENAI_API_KEY`, `AI_BACKEND`, `AI_CLI_PATH`, `CLAUDE_PERMISSION_MODE`,
-`SCHEDULER_INTERVAL`, `UPDATE_CHECK_INTERVAL`, `REMINDER_MAX_AGE_SECONDS`,
+`SCHEDULER_INTERVAL`, `UPDATE_CHECK_INTERVAL`, `AI_CLI_AUTO_UPDATE`, `REMINDER_MAX_AGE_SECONDS`,
 `ROBYX_PLATFORM`, `ROBYX_WORKSPACE` and the two legacy
 `KAELOPS_PLATFORM` / `KAELOPS_WORKSPACE` aliases.
 

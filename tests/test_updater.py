@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2237,19 +2238,20 @@ class TestTransactionalPinnedUpdate:
         assert not any(call.args[:2] == ("stash", "pop")
                        for call in git_mock.call_args_list)
 
-    @pytest.mark.asyncio
-    async def test_stash_conflict_preserves_stash_and_rolls_back_exact_sha(self):
-        base = _make_git_side_effect()
-        pop_attempted = False
+    @staticmethod
+    def _parking_git(base, *, pop_rc=1):
+        """Extend ``base`` with the git commands used to park local changes."""
+        stash_sha = "c" * 40
+        state = {"pop_attempted": False}
 
-        def stash_conflict(*args, check=True):
-            nonlocal pop_attempted
+        def side_effect(*args, check=True):
             if args[:2] == ("stash", "pop"):
-                pop_attempted = True
+                state["pop_attempted"] = True
                 return subprocess.CompletedProcess(
-                    ["git", *args], 1, "", "CONFLICT in bot/bot.py",
+                    ["git", *args], pop_rc, "",
+                    "CONFLICT in bot/bot.py" if pop_rc else "",
                 )
-            if args[:2] == ("ls-files", "--unmerged") and pop_attempted:
+            if args[:2] == ("ls-files", "--unmerged") and state["pop_attempted"]:
                 return subprocess.CompletedProcess(
                     ["git", *args], 0,
                     "100644 abc 1\tbot/bot.py\n"
@@ -2257,9 +2259,41 @@ class TestTransactionalPinnedUpdate:
                     "100644 fed 3\tbot/bot.py\n",
                     "",
                 )
+            if args[:4] == ("rev-parse", "--verify", "-q", "stash@{0}"):
+                return subprocess.CompletedProcess(["git", *args], 0, stash_sha + "\n", "")
+            if args[:3] == ("stash", "show", "--name-only"):
+                return subprocess.CompletedProcess(
+                    ["git", *args], 0, "bot/bot.py\nbot/local_extra.py\n", "",
+                )
+            if args[:3] == ("stash", "show", "-p"):
+                return subprocess.CompletedProcess(
+                    ["git", *args], 0, "diff --git a/bot/bot.py b/bot/bot.py\n", "",
+                )
+            if args[:3] == ("ls-tree", "-r", "--name-only"):
+                assert args[3] == stash_sha + "^3"
+                return subprocess.CompletedProcess(
+                    ["git", *args], 0, "bot/local_extra.py\n", "",
+                )
+            if args[:2] == ("ls-files", "--error-unmatch"):
+                return subprocess.CompletedProcess(["git", *args], 1, "", "not tracked")
             return base(*args, check=check)
 
-        with patch("updater._git", side_effect=stash_conflict) as git_mock, \
+        return side_effect
+
+    @pytest.mark.asyncio
+    async def test_stash_conflict_keeps_release_and_parks_local_changes(self):
+        """0.30.0: conflicting local edits never block an update.
+
+        The verified release stays installed, the edits stay in the stash and
+        in a patch under data/backups/local-changes/, untracked files the pop
+        restored are removed, and the owner notice names the files.
+        """
+        stray = updater.PROJECT_ROOT / "bot" / "local_extra.py"
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_text("print('local')\n")
+        git = self._parking_git(_make_git_side_effect())
+
+        with patch("updater._git", side_effect=git) as git_mock, \
              patch(
                  "updater.asyncio.create_subprocess_exec",
                  AsyncMock(return_value=self._successful_proc()),
@@ -2270,13 +2304,121 @@ class TestTransactionalPinnedUpdate:
              ):
             success, message = await updater.apply_update("0.2.0")
 
-        assert success is False
-        assert "Stash-pop conflict" in message
-        assert "Stash preserved" in message
-        assert any(call.args[:3] == ("reset", "--hard", "oldsha")
-                   for call in git_mock.call_args_list)
-        assert sum(call.args[:2] == ("stash", "pop")
-                   for call in git_mock.call_args_list) == 1
+        assert success is True
+        assert message == "0.2.0"
+        calls = [call.args for call in git_mock.call_args_list]
+        assert not any(args[:3] == ("reset", "--hard", "oldsha") for args in calls)
+        pop_index = calls.index(("stash", "pop"))
+        assert ("reset", "--hard", "b" * 40) in calls[pop_index:]
+        assert sum(args[:2] == ("stash", "pop") for args in calls) == 1
+        assert not any(args[:2] == ("stash", "drop") for args in calls)
+        assert not stray.exists()
+
+        patches = list((updater.DATA_DIR / "backups" / "local-changes").glob("*.patch"))
+        assert len(patches) == 1
+        assert "bot/bot.py" in patches[0].read_text()
+        assert updater.get_current_version() == "0.2.0"
+
+        entry = updater._load_state()["update_history"][-1]
+        assert entry["status"] == "ok"
+        assert entry["local_changes_parked"]["files"] == ["bot/bot.py", "bot/local_extra.py"]
+        notice = updater.parked_local_changes_notice("0.2.0")
+        assert "`bot/bot.py`" in notice
+        assert str(patches[0]) in notice
+
+    @pytest.mark.asyncio
+    async def test_local_changes_breaking_syntax_are_parked_not_rolled_back(self):
+        git = self._parking_git(_make_git_side_effect(), pop_rc=0)
+
+        with patch("updater._git", side_effect=git) as git_mock, \
+             patch(
+                 "updater.asyncio.create_subprocess_exec",
+                 AsyncMock(return_value=self._successful_proc()),
+             ), \
+             patch(
+                 "updater._post_update_smoke_test",
+                 new=AsyncMock(return_value=(True, "")),
+             ), \
+             patch(
+                 "updater._check_python_syntax_in_repo",
+                 return_value=(False, "bot/bot.py: invalid syntax"),
+             ):
+            success, message = await updater.apply_update("0.2.0")
+
+        assert success is True
+        calls = [call.args for call in git_mock.call_args_list]
+        assert any(
+            args[:3] == ("stash", "push", "--include-untracked") for args in calls
+        )
+        assert not any(args[:3] == ("reset", "--hard", "oldsha") for args in calls)
+        assert updater._load_state()["update_history"][-1]["local_changes_parked"]
+
+    @pytest.mark.asyncio
+    async def test_clean_stash_pop_keeps_local_changes_without_notice(self):
+        git = self._parking_git(_make_git_side_effect(), pop_rc=0)
+
+        with patch("updater._git", side_effect=git) as git_mock, \
+             patch(
+                 "updater.asyncio.create_subprocess_exec",
+                 AsyncMock(return_value=self._successful_proc()),
+             ), \
+             patch(
+                 "updater._post_update_smoke_test",
+                 new=AsyncMock(return_value=(True, "")),
+             ):
+            success, _ = await updater.apply_update("0.2.0")
+
+        assert success is True
+        calls = [call.args for call in git_mock.call_args_list]
+        assert not any(args[:2] == ("stash", "show") for args in calls)
+        assert "local_changes_parked" not in updater._load_state()["update_history"][-1]
+        assert updater.parked_local_changes_notice("0.2.0") is None
+
+    @pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+    @pytest.mark.asyncio
+    async def test_park_local_changes_with_real_git(self):
+        """Exercise the parking path against a real repository and conflict."""
+        root = updater.PROJECT_ROOT
+
+        def git(*args):
+            return subprocess.run(
+                ["git", *args], cwd=root, capture_output=True, text=True, check=False,
+            )
+
+        for args in (
+            ("init", "-q", "-b", "main"),
+            ("config", "user.email", "tests@example.invalid"),
+            ("config", "user.name", "Tests"),
+            ("config", "commit.gpgsign", "false"),
+        ):
+            assert git(*args).returncode == 0
+        (root / ".gitignore").write_text("data/\n")
+        (root / "bot").mkdir(exist_ok=True)
+        (root / "bot" / "app.py").write_text("VALUE = 1\n")
+        assert git("add", "-A").returncode == 0
+        assert git("commit", "-qm", "base").returncode == 0
+
+        # Local edits: one tracked change and one untracked file.
+        (root / "bot" / "app.py").write_text("VALUE = 'local'\n")
+        (root / "bot" / "local_only.py").write_text("X = 1\n")
+        assert git("stash", "--include-untracked").returncode == 0
+
+        # The release changes the same line.
+        (root / "bot" / "app.py").write_text("VALUE = 2\n")
+        assert git("commit", "-qam", "release").returncode == 0
+        target = git("rev-parse", "HEAD").stdout.strip()
+        assert git("stash", "pop").returncode != 0
+
+        parked = await updater._park_local_changes("0.1.0", "0.2.0", target)
+
+        assert (root / "bot" / "app.py").read_text() == "VALUE = 2\n"
+        assert not (root / "bot" / "local_only.py").exists()
+        assert git("status", "--porcelain").stdout == ""
+        assert len(git("stash", "list").stdout.splitlines()) == 1
+        assert parked["files"] == ["bot/app.py", "bot/local_only.py"]
+        saved = Path(parked["patch"]).read_text()
+        assert "VALUE = 'local'" in saved
+        assert "local_only.py" in saved
 
     @pytest.mark.asyncio
     async def test_tag_object_mismatch_is_rejected_before_checkout(self):

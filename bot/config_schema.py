@@ -151,6 +151,7 @@ CHAT_ENV_FIELDS: Mapping[str, EnvField] = {
         minimum=1,
         maximum=2_592_000,
     ),
+    "AI_CLI_AUTO_UPDATE": EnvField(EnvValueKind.BOOLEAN),
     "REMINDER_MAX_AGE_SECONDS": EnvField(
         EnvValueKind.INTEGER,
         minimum=1,
@@ -207,6 +208,11 @@ LOCAL_ONLY_ENV_KEYS = frozenset({
     "TOPIC_UNREACHABLE_RETRY_WINDOW_SECONDS",
     "SMOKE_TEST_TIMEOUT_SECONDS",
     "VOICE_TIMEOUT_SECONDS",
+    # Instance-owned agent policy (see bot/operator_instructions.py).
+    "ROBYX_OPERATOR_INSTRUCTIONS",
+    "ROBYX_UNATTENDED_INSTRUCTIONS",
+    "ROBYX_CLAUDE_SCHEDULED_DENIED_TOOLS",
+    "ROBYX_AGENDA_REPLY_AGENTS",
 })
 
 SECRET_CHAT_ENV_KEYS = frozenset(

@@ -1005,6 +1005,24 @@ class TestSendResponse:
         assert "[specialist]" not in call_kwargs["text"]
 
     @pytest.mark.asyncio
+    @patch("handlers.invoke_ai", new_callable=AsyncMock, return_value="Domani non hai nessun appuntamento.")
+    @patch("handlers.handle_focus_commands", new_callable=AsyncMock, side_effect=lambda r, *a, **kw: r)
+    @patch("handlers.handle_specialist_requests", new_callable=AsyncMock, side_effect=lambda r, *a, **kw: r)
+    @patch("handlers.split_message", return_value=["Domani non hai nessun appuntamento."])
+    async def test_agenda_agent_replies_untagged_in_own_topic(
+        self, mock_split, mock_spec, mock_focus, mock_invoke,
+        handlers, mock_platform, msg_ref, agent_manager, monkeypatch,
+    ):
+        monkeypatch.setenv("ROBYX_AGENDA_REPLY_AGENTS", "alpha")
+        agent_manager.add_agent("alpha", "/tmp/a", "Alpha WS", thread_id=42)
+
+        msg = make_message(text="cosa devo fare domani?", thread_id=42)
+        await handlers["message"](mock_platform, msg, msg_ref)
+
+        call_kwargs = mock_platform.send_message.call_args[1]
+        assert call_kwargs["text"] == "Domani non hai nessun appuntamento."
+
+    @pytest.mark.asyncio
     @patch("handlers.invoke_ai", new_callable=AsyncMock, return_value="ws reply")
     @patch("handlers.handle_focus_commands", new_callable=AsyncMock, side_effect=lambda r, *a, **kw: r)
     @patch("handlers.handle_specialist_requests", new_callable=AsyncMock, side_effect=lambda r, *a, **kw: r)

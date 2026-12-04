@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+## 0.30.0
+
+### Added
+
+- Robyx now keeps the AI CLI up to date by itself. Once a day it runs the
+  CLI's own update command, checks that the new version still offers every
+  option Robyx relies on, and restores the previous version if it does not.
+  `/checkupdate` runs the same check on demand. Disable the daily run with
+  `AI_CLI_AUTO_UPDATE=false`. Claude Code is supported; other backends are
+  reported as unsupported and left alone.
+- Instance-level operator instructions: `ROBYX_OPERATOR_INSTRUCTIONS` and
+  `ROBYX_UNATTENDED_INSTRUCTIONS` point to Markdown files prepended to agent
+  prompts (the second one only when the owner is not driving the turn). An
+  unreadable file is logged and skipped instead of blocking the agent.
+- `ROBYX_CLAUDE_SCHEDULED_DENIED_TOOLS` passes a tool deny-list to scheduled
+  Claude runs.
+- Opt-in agenda replies for personal-assistant workspaces
+  (`ROBYX_AGENDA_REPLY_AGENTS`): structured output rendered as one line per
+  commitment, without the agent tag in the agent's own topic.
+- Daily periodic tasks can keep a fixed local time across daylight-saving
+  changes with `daily_timezone` (IANA name) in their queue entry.
+
+### Changed
+
+- Local code changes that do not fit a new release no longer block the
+  update. The verified release stays installed; the changes are kept in the
+  git stash and in a patch under `data/backups/local-changes/`, and the owner
+  is told which files were set aside. Before, the update was rolled back and
+  the installation stayed on its old version until the conflict was fixed at
+  the machine.
+
+### Fixed
+
+- Agents in focus mode now receive their own instructions. The focus prompt
+  told them to act as "the agent described in your instructions", but the
+  instructions were never loaded.
+
 ## 0.29.4
 
 ### Fixed

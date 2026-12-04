@@ -986,6 +986,125 @@ async def _safe_stash_pop(*, strict: bool = False) -> None:
         )
 
 
+LOCAL_CHANGES_DIRNAME = "local-changes"
+
+
+async def _park_local_changes(
+    from_version: str, to_version: str, target_commit: str,
+) -> dict:
+    """Set local code changes aside so the verified release stays installed.
+
+    Called when local edits cannot be re-applied on top of a release
+    (``stash pop`` conflict, syntax errors after the pop, or a changed
+    release identity). Before 0.30.0 the updater rolled the whole update
+    back instead, and the installation stayed on the old version until
+    someone resolved the conflict at the machine.
+
+    Precondition: the changes are in ``stash@{0}``. The entry stays in the
+    stash list (``git stash apply`` restores it) and a patch under
+    ``data/backups/local-changes/`` is the durable copy. Nothing is removed
+    from the working tree before that copy exists.
+    """
+    stash = await _git("rev-parse", "--verify", "-q", "stash@{0}", check=False)
+    stash_sha = stash.stdout.strip() if stash.returncode == 0 else ""
+
+    patch_path: Path | None = None
+    files: list[str] = []
+    if stash_sha:
+        names = await _git(
+            "stash", "show", "--name-only", "--include-untracked", stash_sha,
+            check=False,
+        )
+        if names.returncode != 0:
+            names = await _git("stash", "show", "--name-only", stash_sha, check=False)
+        files = sorted({line.strip() for line in names.stdout.splitlines() if line.strip()})
+
+        show = await _git(
+            "stash", "show", "-p", "--binary", "--include-untracked", stash_sha,
+            check=False,
+        )
+        if show.returncode != 0:
+            show = await _git("stash", "show", "-p", "--binary", stash_sha, check=False)
+        if show.returncode == 0 and show.stdout:
+            try:
+                directory = DATA_DIR / "backups" / LOCAL_CHANGES_DIRNAME
+                directory.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                patch_path = directory / (
+                    "%s-v%s-to-v%s.patch" % (stamp, from_version, to_version)
+                )
+                patch_path.write_text(show.stdout)
+                os.chmod(patch_path, 0o600)
+            except OSError as exc:
+                log.error("Could not write local-changes patch: %s", exc)
+                patch_path = None
+
+    reset = await _git("reset", "--hard", target_commit, check=False)
+    if reset.returncode != 0:
+        raise RuntimeError(
+            "could not restore the release tree after setting local changes "
+            "aside: %s" % _safe_diagnostic_tail(reset.stderr or reset.stdout)
+        )
+
+    # Untracked files restored by the pop are not touched by ``reset``.
+    # Remove exactly the ones recorded in the stash, and only if they are
+    # still untracked (a path the release itself now tracks is kept).
+    if stash_sha:
+        untracked = await _git(
+            "ls-tree", "-r", "--name-only", stash_sha + "^3", check=False,
+        )
+        if untracked.returncode == 0:
+            root = PROJECT_ROOT.resolve()
+            for rel in (line.strip() for line in untracked.stdout.splitlines()):
+                if not rel:
+                    continue
+                tracked = await _git("ls-files", "--error-unmatch", "--", rel, check=False)
+                if tracked.returncode == 0:
+                    continue
+                path = PROJECT_ROOT / rel
+                try:
+                    if not path.resolve().is_relative_to(root):
+                        continue
+                    if path.is_symlink() or path.is_file():
+                        path.unlink()
+                except OSError as exc:
+                    log.warning("Could not remove stashed untracked file %s: %s", rel, exc)
+
+    log.warning(
+        "Local changes set aside for v%s: %s (stash %s, patch %s)",
+        to_version, ", ".join(files) or "(unknown files)",
+        stash_sha or "(none)", patch_path or "(none)",
+    )
+    return {
+        "stash": stash_sha or None,
+        "patch": str(patch_path) if patch_path else None,
+        "files": files,
+    }
+
+
+def parked_local_changes_notice(version: str) -> str | None:
+    """Owner message for local changes the update to ``version`` set aside."""
+    from i18n import STRINGS
+
+    history = _load_state().get("update_history") or []
+    for entry in reversed(history):
+        if entry.get("version") != version or entry.get("status") != "ok":
+            continue
+        parked = entry.get("local_changes_parked")
+        if not parked:
+            return None
+        files = parked.get("files") or []
+        shown = ", ".join("`%s`" % name for name in files[:8])
+        if len(files) > 8:
+            shown += " (+%d)" % (len(files) - 8)
+        return STRINGS["update_local_changes_parked"] % (
+            version,
+            shown or "?",
+            parked.get("patch") or "-",
+        )
+    return None
+
+
 async def _preflight_git_state() -> tuple[bool, str]:
     """Refuse to start an update when the repo is in a pre-existing
     broken-merge state.
@@ -2003,79 +2122,75 @@ async def _apply_update_transaction(
             await notify("Smoke test failed; rolling back: %s" % smoke_err)
             return await rollback_failure("Smoke test failed: %s" % smoke_err)
 
-        # 7. Pop stash if we had one. v0.28.2 hotfix: on conflict the
-        # stash pop leaves raw ``<<<<<<<`` markers in the working tree —
-        # restarting the bot at that point produces a SyntaxError
-        # crashloop (the v0.28.0 Linux incident). Catch the conflict
-        # explicitly and roll back code + data/ instead of restarting
-        # into a broken file. Git preserves the stash on conflict, so
-        # the user's WIP is not lost — they can resolve at their
-        # leisure.
+        # 7. Re-apply local changes if we had any. The release tree was just
+        # smoke-tested; local edits were not. When they cannot be re-applied
+        # cleanly (conflict, syntax errors, or a changed release identity)
+        # the release wins: the edits are set aside in the stash and in a
+        # patch under data/backups/local-changes/, and the owner is told.
+        # Rolling the update back instead (the pre-0.30 behaviour) left the
+        # installation stuck on its old version until someone fixed the
+        # conflict at the machine.
+        parked: dict | None = None
         if has_stash:
-            try:
-                await _safe_stash_pop(strict=True)
-            except StashPopConflict as exc:
+            pop = await _git("stash", "pop", check=False)
+            if pop.returncode != 0:
+                unmerged = await _git("ls-files", "--unmerged", check=False)
+                unmerged_paths = sorted({
+                    line.split("\t", 1)[1] for line in unmerged.stdout.splitlines()
+                    if "\t" in line
+                })
                 await notify(
-                    "Stash-pop conflict on %s; rolling back: %s"
-                    % (", ".join(exc.unmerged_paths) or "(unknown)", exc),
+                    "Local changes do not apply on v%s (%s); keeping the release "
+                    "and setting them aside" % (
+                        version,
+                        ", ".join(unmerged_paths)
+                        or _safe_diagnostic_tail(pop.stderr or pop.stdout, max_chars=300),
+                    ),
                 )
-                # NOTE: do NOT re-pop the stash here. Git preserved it
-                # automatically on conflict; the operator resolves
-                # manually when they reach the machine.
-                return await rollback_failure(
-                    "Stash-pop conflict on %s. "
-                    "Stash preserved at stash@{0}. Resolve manually: "
-                    "edit the conflicted files to remove "
-                    "<<<<<<</=======/>>>>>>> markers, `git add` them, "
-                    "then `git stash drop` and re-trigger the update."
-                    % (", ".join(exc.unmerged_paths) or "(unknown)"),
-                    restore_stash=False,
-                )
-            stash_pending = False
-
-            # 7.1 Belt-and-braces — verify every Python file in the
-            # working tree parses cleanly after the stash pop. The
-            # post-update smoke test at step 5.5 ran BEFORE the pop, so
-            # a pop that mutated a file without producing unmerged
-            # paths (rare but possible — e.g. a clean apply that
-            # introduces a typo) would otherwise restart the bot into a
-            # SyntaxError. This is a cheap parse-only check; the full
-            # smoke test (subprocess boot of bot.py) already ran.
-            syntax_ok, syntax_err = _check_python_syntax_in_repo()
-            if not syntax_ok:
-                await notify(
-                    "Post-stash syntax check failed; rolling back: %s"
-                    % syntax_err,
-                )
-                # Re-stash the popped changes so they aren't lost when we
-                # roll back the code. The reflog keeps the original stash
-                # accessible too, but a fresh `stash push` is the
-                # cleanest recovery shape for the operator.
-                restash = await _git("stash", "push", "-m",
-                    "robyx auto-update rollback (post-pop syntax failure)",
-                    check=False,
-                )
-                if restash.returncode != 0:
-                    critical = (
-                        "Python syntax check failed after stash pop (%s), and "
-                        "the updater could not re-stash local changes. Code/data "
-                        "were left untouched to avoid losing WIP; manual recovery "
-                        "is required." % syntax_err
+                parked = await _park_local_changes(current, version, target.commit_sha)
+            else:
+                # 7.1 The smoke test ran before the pop: a clean apply can
+                # still introduce a broken file. Parse-check the tree.
+                syntax_ok, syntax_err = _check_python_syntax_in_repo()
+                if not syntax_ok:
+                    await notify(
+                        "Local changes break v%s (%s); keeping the release and "
+                        "setting them aside" % (version, syntax_err),
                     )
-                    log.critical(critical)
-                    record_failure(critical)
-                    return False, critical
-                stash_pending = True
-                log.info("Re-stashed user changes into stash@{0} before rollback")
-                return await rollback_failure(
-                    "Python syntax check failed after stash pop: %s" % syntax_err,
-                    restore_stash=False,
-                )
+                    restash = await _git(
+                        "stash", "push", "--include-untracked", "-m",
+                        "robyx: local changes set aside by the v%s update" % version,
+                        check=False,
+                    )
+                    if restash.returncode != 0:
+                        critical = (
+                            "Python syntax check failed after stash pop (%s), and "
+                            "the updater could not re-stash local changes. Code/data "
+                            "were left untouched to avoid losing WIP; manual recovery "
+                            "is required." % syntax_err
+                        )
+                        log.critical(critical)
+                        record_failure(critical)
+                        return False, critical
+                    parked = await _park_local_changes(current, version, target.commit_sha)
+            # A parked stash stays pending: if a later step rolls the update
+            # back, the edits are re-applied on the code they came from.
+            stash_pending = parked is not None
 
         # The restored stash may have changed VERSION without creating a merge
-        # conflict. Re-check target consistency before recording success. If it
-        # fails, preserve the now-restored WIP before rolling back.
+        # conflict. Re-check target consistency before recording success; local
+        # edits that change the release identity are set aside as well.
         final_ok, final_error = await _verify_installed_target(target)
+        if not final_ok and has_stash and parked is None:
+            restash = await _git(
+                "stash", "push", "--include-untracked", "-m",
+                "robyx: local changes set aside by the v%s update" % version,
+                check=False,
+            )
+            if restash.returncode == 0:
+                parked = await _park_local_changes(current, version, target.commit_sha)
+                stash_pending = True
+                final_ok, final_error = await _verify_installed_target(target)
         if not final_ok:
             if has_stash and not stash_pending:
                 restash = await _git(
@@ -2152,14 +2267,17 @@ async def _apply_update_transaction(
         state = _load_state()
         now = datetime.now(timezone.utc).isoformat()
         state["last_update"] = now
-        state["update_history"].append({
+        history_entry = {
             "version": version,
             "from_version": current,
             "tag": target.tag,
             "commit": target.commit_sha,
             "date": now,
             "status": "ok",
-        })
+        }
+        if parked is not None:
+            history_entry["local_changes_parked"] = parked
+        state["update_history"].append(history_entry)
         _save_state(state)
 
         return True, version

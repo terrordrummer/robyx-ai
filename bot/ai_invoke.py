@@ -45,7 +45,10 @@ def _scrubbed_child_env(overrides: dict[str, str] | None = None) -> dict[str, st
 
 from agents import Agent, AgentManager
 from ai_backend import AIBackend, get_or_create_backend
+import agenda_reply
+from operator_instructions import operator_prompt, uses_agenda_replies
 from config import (
+    OWNER_ID,
     AGENTS_DIR,
     AI_IDLE_TIMEOUT,
     AI_TIMEOUT,
@@ -937,7 +940,9 @@ async def _invoke_ai_locked(
         system_prompt = COLLABORATIVE_AGENT_SYSTEM_PROMPT
         system_prompt = system_prompt + _load_agent_instructions(agent)
     elif manager.focused_agent == agent.name:
-        system_prompt = FOCUSED_AGENT_SYSTEM_PROMPT
+        # The focus prompt tells the agent to act as "the agent described in
+        # your instructions", so those instructions must be part of it.
+        system_prompt = FOCUSED_AGENT_SYSTEM_PROMPT + _load_agent_instructions(agent)
     elif agent.agent_type in ("workspace", "specialist"):
         system_prompt = WORKSPACE_AGENT_SYSTEM_PROMPT
         system_prompt = system_prompt + _load_agent_instructions(agent)
@@ -947,6 +952,18 @@ async def _invoke_ai_locked(
         system_prompt = system_prompt + _render_active_continuous_tasks(
             agent.thread_id,
         )
+
+    # Instance-owned rules (e-mail policy and similar) apply to every agent.
+    # The stricter unattended section is added whenever the owner is not the
+    # one driving this turn.
+    unattended = (
+        security_context.profile != ExecutionProfile.EXECUTIVE
+        or (
+            security_context.actor_id is not None
+            and str(security_context.actor_id) != str(OWNER_ID)
+        )
+    )
+    system_prompt = operator_prompt(system_prompt, unattended=unattended)
 
     # Inject memory context and management instructions. Participant turns are
     # read-only, so do not tell them to mutate persistent memory.
@@ -1021,6 +1038,17 @@ async def _invoke_ai_locked(
         return STRINGS["collab_participant_backend_unsupported"]
 
     cmd = invocation.argv
+    structured_agenda = (
+        uses_agenda_replies(agent.name)
+        and _backend_short_name(backend) == "claude"
+        and not security_context.is_participant
+    )
+    if structured_agenda:
+        cmd = [
+            cmd[0],
+            "--json-schema", json.dumps(agenda_reply.schema(message or "")),
+            *cmd[1:],
+        ]
     stdin_payload = backend.command_stdin_payload(message)
 
     log.info(
@@ -1100,7 +1128,8 @@ async def _invoke_ai_locked(
             await _write_stdin_payload(proc, stdin_payload)
             text = await _read_stream(
                 proc, platform, chat_id, effective_thread_id, backend,
-                relay_status=not security_context.is_participant,
+                relay_status=not security_context.is_participant and not structured_agenda,
+                structured_agenda=structured_agenda,
             )
         else:
             if stdin_payload is not None:
@@ -1293,6 +1322,7 @@ async def _invoke_ai_locked(
 
 async def _read_stream(
     proc, platform, chat_id, effective_thread_id, backend, *, relay_status=True,
+    structured_agenda=False,
 ):
     """Read stream-json stdout line by line, relay [STATUS ...] in real time.
 
@@ -1370,6 +1400,12 @@ async def _read_stream(
 
         elif event_type == "result":
             result_text = event.get("result", "") or ""
+            if structured_agenda and not event.get("is_error"):
+                try:
+                    result_text = agenda_reply.render(event["structured_output"])
+                except (KeyError, TypeError, AttributeError, ValueError):
+                    log.warning("Agenda reply missing valid structured output")
+                    result_text = agenda_reply.FALLBACK_TEXT
 
     await proc.wait()
 
